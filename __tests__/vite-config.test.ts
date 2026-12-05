@@ -639,6 +639,10 @@ describe("vite library build", () => {
     expect(declarations(recipe("z-9999"))).toMatchObject({
       "z-index": "9999",
     });
+    expect(declarations(recipe("home-launcher-top-space"))).toMatchObject({
+      "padding-top": "max(4rem,28vh)",
+    });
+
     expect(declarations(recipe("home-dropdown-sticky-list"))).toMatchObject({
       "max-height": "12rem",
     });
@@ -653,6 +657,13 @@ describe("vite library build", () => {
     });
 
     // Preserve exact menu units and text metrics in the shipped scoped CSS.
+    expect(declarations(recipe("conversation-preview-width"))).toMatchObject({
+      "max-width": "min(280px,90vw)",
+    });
+    expect(declarations(recipe("conversation-overview-value-width"))).toMatchObject({
+      "max-width": "45%",
+    });
+
     const menuGeometryContracts = {
       "tools-menu-offset": {
         left: "-16px",
@@ -714,7 +725,24 @@ describe("vite library build", () => {
       expect(declarations(recipe(name))).toMatchObject(expected);
     }
 
+    expect(declarations(recipe("mobile-sidebar-width"))).toMatchObject({
+      width: "min(300px,85vw)",
+    });
+    expect(declarations(recipe("sidebar-section-bleed-width"))).toMatchObject({
+      width: "calc(100% + .625rem)",
+    });
+    expect(declarations(recipe("sidebar-backend-popover-offset"))).toMatchObject({
+      bottom: "-4px",
+    });
+    expect(declarations(recipe("mcp-logo-image-inset"))).toEqual({
+      padding: "22%",
+    });
+
     const dialogContracts = {
+      "image-lightbox-bounds": {
+        "max-height": "90vh",
+        "max-width": "90vw",
+      },
       "dialog-viewport-width": {
         "max-width": "90vw",
       },
@@ -735,6 +763,9 @@ describe("vite library build", () => {
       },
       "automation-import-width": {
         width: "min(36rem,100vw - 2rem)",
+      },
+      "settings-list-height": {
+        "max-height": "min(70vh,39rem)",
       },
       "dialog-scroll-height": {
         "max-height": "60vh",

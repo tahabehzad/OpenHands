@@ -55,6 +55,7 @@ import { FactoryAutomationsEmptyState } from "#/components/features/factories/fa
 import { ShowFactoryAutomationsToggle } from "#/components/features/factories/show-factory-automations-toggle";
 import { ErrorState } from "#/components/features/automations/error-state";
 import { BackendNotConfigured } from "#/components/features/automations/backend-not-configured";
+import { ChangeAutomationFactoryModal } from "#/components/features/automations/change-automation-factory-modal";
 import { DeleteConfirmationModal } from "#/components/features/automations/delete-confirmation-modal";
 import { useOpenAutomationEditor } from "#/hooks/use-open-automation-editor";
 import { useStartAutomationSetup } from "#/hooks/use-start-automation-setup";
@@ -100,6 +101,7 @@ import type {
   DashboardTriggerValue,
 } from "#/manifests/types";
 import { useAutomationRunSummaries } from "#/hooks/query/use-automation-run-summaries";
+import { useOwnerSections } from "#/components/features/automations/dashboard/use-owner-sections";
 import { useAutomationSubPageNav } from "#/components/features/automations/dashboard/use-automation-sub-page-nav";
 import { AutomationsDashboardControls } from "#/components/features/automations/dashboard/automations-dashboard-controls";
 import { AutomationsFilteredEmptyState } from "#/components/features/automations/dashboard/automations-filtered-empty-state";
@@ -122,6 +124,7 @@ const NO_SAVED_DRAFTS: AutomationDraftListResponse = { drafts: [], total: 0 };
 const GROUP_BY_LABEL_KEYS: Record<AutomationGroupBy, I18nKey> = {
   status: I18nKey.AUTOMATIONS$GROUP_BY_STATUS,
   tag: I18nKey.AUTOMATIONS$GROUP_BY_TAG,
+  owner: I18nKey.AUTOMATIONS$GROUP_BY_OWNER,
 };
 
 function withoutDraftAutomations(
@@ -355,6 +358,8 @@ export function AutomationsDashboard({
   } | null>(null);
   const [deleteDraftTarget, setDeleteDraftTarget] =
     useState<AutomationDraftApiResponse | null>(null);
+  const [changeFactoryTarget, setChangeFactoryTarget] =
+    useState<Automation | null>(null);
   const { openEditor } = useOpenAutomationEditor();
   const { startSetup } = useStartAutomationSetup({ factoryId });
   const [importSpec, setImportSpec] = useState<AutomationSpec | null>(null);
@@ -365,6 +370,8 @@ export function AutomationsDashboard({
   // Git Sync is org-level config, so its entry point requires
   // manage_automations (admins/owners) on every backend kind.
   const { canManage } = useAutomationPermissions();
+  // Moving an automation between factories needs manage_automations, even for
+  // the automation's owner.
   const creatorFilterUserId = useAutomationCreatorFilterUserId();
   // The owner (run-as identity) the server filters by; undefined while the
   // filter is hidden or set to "all".
@@ -393,6 +400,7 @@ export function AutomationsDashboard({
   // first request from listing them, only to hide them a moment later.
   const { isLoading: isFactoriesLoading, isSupported: isFactoriesSupported } =
     useFactoriesSupported();
+  const canChangeFactory = isFactoriesSupported && canManage;
   const canHideFactoryAutomations =
     factoryId === undefined && isFactoriesSupported;
   const hideFactoryAutomations =
@@ -434,9 +442,20 @@ export function AutomationsDashboard({
     [tagCounts],
   );
   // Grouping by tag is offered where the tag filter is: only when the org has
-  // tags. Without them a stored choice falls back to the status sections.
+  // tags. Grouping by owner is offered where the creator filter is: a team
+  // workspace. Without either, a stored choice falls back to the status sections.
   const canGroupByTag = tagOptions.length > 0;
-  const isGroupedByTag = canGroupByTag && groupBy === "tag";
+  const canGroupByOwner = creatorFilterUserId !== null;
+  const groupByOptions = AUTOMATION_GROUP_BY_VALUES.filter(
+    (value) =>
+      value === "status" ||
+      (value === "tag" && canGroupByTag) ||
+      (value === "owner" && canGroupByOwner),
+  );
+  const canChooseGroupBy = groupByOptions.length > 1;
+  const activeGroupBy = groupByOptions.includes(groupBy) ? groupBy : "status";
+  const isGroupedByTag = activeGroupBy === "tag";
+  const isGroupedByOwner = activeGroupBy === "owner";
   const {
     data: orgDraftsData,
     isLoading: isDraftsLoading,
@@ -535,7 +554,11 @@ export function AutomationsDashboard({
     [visible],
   );
   const inactive = useMemo(() => visible.filter((a) => !a.enabled), [visible]);
+  const ownerSections = useOwnerSections(visible, {
+    enabled: isGroupedByOwner,
+  });
   const sections = useMemo(() => {
+    if (isGroupedByOwner) return ownerSections;
     if (!isGroupedByTag) {
       return [
         {
@@ -563,7 +586,15 @@ export function AutomationsDashboard({
         automations: untagged,
       },
     ];
-  }, [isGroupedByTag, visible, activeAutomations, inactive, t]);
+  }, [
+    isGroupedByOwner,
+    ownerSections,
+    isGroupedByTag,
+    visible,
+    activeAutomations,
+    inactive,
+    t,
+  ]);
 
   const handleToggle = (id: string, currentEnabled: boolean) => {
     const willEnable = !currentEnabled;
@@ -620,6 +651,11 @@ export function AutomationsDashboard({
     if (automation) {
       setDeleteTarget({ id, name: automation.name });
     }
+  };
+
+  const handleChangeFactoryRequest = (id: string) => {
+    const automation = data?.automations.find((a) => a.id === id);
+    if (automation) setChangeFactoryTarget(automation);
   };
 
   const handleEditRequest = (id: string) => {
@@ -900,7 +936,7 @@ export function AutomationsDashboard({
           onChange={setSearchQuery}
           // Beside the group-by control the search keeps a basis, so a narrow
           // row wraps its controls instead of squeezing the search to its icon.
-          className={canGroupByTag ? "basis-40" : undefined}
+          className={canChooseGroupBy ? "basis-40" : undefined}
         />
         {dashboard && (
           <AutomationsDashboardControls
@@ -928,12 +964,12 @@ export function AutomationsDashboard({
             }
           />
         )}
-        {canGroupByTag && (
+        {canChooseGroupBy && (
           <EnumFilterDropdown
             testId="automations-group-by"
-            value={groupBy}
+            value={activeGroupBy}
             onChange={handleGroupByChange}
-            options={AUTOMATION_GROUP_BY_VALUES}
+            options={groupByOptions}
             labelKeyByValue={GROUP_BY_LABEL_KEYS}
             ariaLabel={t(I18nKey.AUTOMATIONS$GROUP_BY)}
             triggerClassName="h-9 py-0"
@@ -1032,6 +1068,9 @@ export function AutomationsDashboard({
                   onDelete={handleDeleteRequest}
                   onExport={handleExport}
                   onEdit={handleEditRequest}
+                  onChangeFactory={
+                    canChangeFactory ? handleChangeFactoryRequest : undefined
+                  }
                   insights={groupInsights}
                 />
               ))}
@@ -1074,6 +1113,13 @@ export function AutomationsDashboard({
         onConfirm={handleDeleteConfirm}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {changeFactoryTarget ? (
+        <ChangeAutomationFactoryModal
+          automation={changeFactoryTarget}
+          onClose={() => setChangeFactoryTarget(null)}
+        />
+      ) : null}
 
       <DeleteConfirmationModal
         automationName={deleteDraftName}

@@ -14,7 +14,10 @@ import {
 
 import AutomationService from "#/api/automation-service/automation-service.api";
 import { experimentalFeaturesService } from "#/api/experimental-features-service/experimental-features-service.api";
-import { displayErrorToast } from "#/utils/custom-toast-handlers";
+import {
+  displayErrorToast,
+  displaySuccessToast,
+} from "#/utils/custom-toast-handlers";
 import {
   __resetActiveStoreForTests,
   setActiveSelection,
@@ -92,6 +95,7 @@ vi.mock("#/api/automation-service/automation-service.api", () => ({
     createFactory: vi.fn(),
     renameFactory: vi.fn(),
     deleteFactory: vi.fn(),
+    updateAutomation: vi.fn(),
     checkHealth: vi.fn(),
   },
 }));
@@ -512,6 +516,368 @@ describe("renaming a factory", () => {
   });
 });
 
+describe("adding automations to a factory", () => {
+  const docsWriter = createAutomation({
+    id: "a-docs",
+    name: "Docs writer",
+    factory_id: "f-docs",
+  });
+  const digest = createAutomation({ id: "a-org", name: "Org digest" });
+  const nightly = createAutomation({ id: "a-nightly", name: "Nightly sweep" });
+  const hiddenDraft = createAutomation({
+    id: "a-draft",
+    name: "Draft test run",
+    state: "DRAFT",
+    enabled: false,
+  });
+
+  const openAddAutomations = async (
+    user: ReturnType<typeof userEvent.setup>,
+  ) => {
+    renderAt("/factories/f-core");
+    await screen.findByTestId("automation-card-a-reviewer");
+    await openFactoryAction(user, I18nKey.FACTORIES$ADD_AUTOMATIONS);
+    return screen.findByTestId("add-automations-modal");
+  };
+
+  beforeEach(() => {
+    vi.mocked(AutomationService.getAutomations).mockImplementation(
+      async (_limit, _offset, _runAs, _tag, factoryId) => {
+        const automations =
+          factoryId === "f-core"
+            ? [reviewer, triager]
+            : [reviewer, triager, docsWriter, digest, nightly, hiddenDraft];
+        return { automations, total: automations.length };
+      },
+    );
+    vi.mocked(AutomationService.updateAutomation).mockImplementation(
+      async (id) => createAutomation({ id, factory_id: "f-core" }),
+    );
+  });
+
+  it("lists only the automations that are in no factory", async () => {
+    // Arrange
+    const user = userEvent.setup();
+
+    // Act
+    const modal = await openAddAutomations(user);
+
+    // Assert
+    expect(
+      await within(modal).findByTestId("add-automations-check-a-org"),
+    ).toBeInTheDocument();
+    expect(
+      within(modal).getByTestId("add-automations-check-a-nightly"),
+    ).toBeInTheDocument();
+    expect(
+      within(modal).queryByTestId("add-automations-check-a-docs"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(modal).queryByTestId("add-automations-check-a-reviewer"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(modal).queryByTestId("add-automations-check-a-draft"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("asks the server for only the automations that are in no factory", async () => {
+    // Arrange
+    const user = userEvent.setup();
+
+    // Act
+    const modal = await openAddAutomations(user);
+    await within(modal).findByTestId("add-automations-check-a-org");
+
+    // Assert
+    expect(AutomationService.getAutomations).toHaveBeenCalledWith(
+      50,
+      0,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+  });
+
+  it("filters the list by name", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    const modal = await openAddAutomations(user);
+    await within(modal).findByTestId("add-automations-check-a-org");
+
+    // Act
+    await user.type(
+      within(modal).getByTestId("add-automations-filter"),
+      "NIGHT",
+    );
+
+    // Assert
+    expect(
+      within(modal).getByTestId("add-automations-check-a-nightly"),
+    ).toBeInTheDocument();
+    expect(
+      within(modal).queryByTestId("add-automations-check-a-org"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says so when no automation matches the filter", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    const modal = await openAddAutomations(user);
+    await within(modal).findByTestId("add-automations-check-a-org");
+
+    // Act
+    await user.type(within(modal).getByTestId("add-automations-filter"), "zzz");
+
+    // Assert
+    expect(
+      within(modal).getByTestId("add-automations-no-match"),
+    ).toBeInTheDocument();
+  });
+
+  it("says so when there is nothing left to add", async () => {
+    // Arrange
+    vi.mocked(AutomationService.getAutomations).mockResolvedValue({
+      automations: [reviewer, triager],
+      total: 2,
+    });
+    const user = userEvent.setup();
+
+    // Act
+    const modal = await openAddAutomations(user);
+
+    // Assert
+    expect(
+      await within(modal).findByTestId("add-automations-none"),
+    ).toBeInTheDocument();
+  });
+
+  it("adds each ticked automation to the factory and closes", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    const modal = await openAddAutomations(user);
+    await user.click(
+      await within(modal).findByTestId("add-automations-check-a-org"),
+    );
+    await user.click(
+      within(modal).getByTestId("add-automations-check-a-nightly"),
+    );
+
+    // Act
+    await user.click(within(modal).getByTestId("add-automations-submit"));
+
+    // Assert
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-automations-modal"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(AutomationService.updateAutomation).toHaveBeenCalledTimes(2);
+    expect(AutomationService.updateAutomation).toHaveBeenCalledWith("a-org", {
+      factory_id: "f-core",
+    });
+    expect(AutomationService.updateAutomation).toHaveBeenCalledWith(
+      "a-nightly",
+      {
+        factory_id: "f-core",
+      },
+    );
+    expect(displaySuccessToast).toHaveBeenCalledWith(
+      I18nKey.FACTORIES$ADD_AUTOMATIONS_SUCCESS,
+    );
+  });
+
+  it("adds nothing until an automation is ticked", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    const modal = await openAddAutomations(user);
+    await within(modal).findByTestId("add-automations-check-a-org");
+
+    // Assert
+    expect(within(modal).getByTestId("add-automations-submit")).toBeDisabled();
+  });
+
+  it("selects only the automations that match the filter with Select all", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    const modal = await openAddAutomations(user);
+    await within(modal).findByTestId("add-automations-check-a-org");
+    await user.type(within(modal).getByTestId("add-automations-filter"), "org");
+
+    // Act
+    await user.click(within(modal).getByTestId("add-automations-select-all"));
+    await user.click(within(modal).getByTestId("add-automations-submit"));
+
+    // Assert
+    await waitFor(() =>
+      expect(AutomationService.updateAutomation).toHaveBeenCalledTimes(1),
+    );
+    expect(AutomationService.updateAutomation).toHaveBeenCalledWith("a-org", {
+      factory_id: "f-core",
+    });
+  });
+
+  it("keeps the automations that could not be added selected so they can be retried", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    vi.mocked(AutomationService.updateAutomation).mockImplementation(
+      async (id) => {
+        if (id === "a-nightly") throw new Error("Forbidden");
+        return createAutomation({ id, factory_id: "f-core" });
+      },
+    );
+    const modal = await openAddAutomations(user);
+    await user.click(
+      await within(modal).findByTestId("add-automations-check-a-org"),
+    );
+    await user.click(
+      within(modal).getByTestId("add-automations-check-a-nightly"),
+    );
+
+    // Act
+    await user.click(within(modal).getByTestId("add-automations-submit"));
+
+    // Assert
+    await waitFor(() =>
+      expect(displayErrorToast).toHaveBeenCalledWith(
+        I18nKey.FACTORIES$ADD_AUTOMATIONS_PARTIAL,
+      ),
+    );
+    expect(displaySuccessToast).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("add-automations-modal")).toBeInTheDocument();
+    expect(
+      within(modal)
+        .getByTestId("add-automations-check-a-nightly")
+        .closest("label"),
+    ).toHaveTextContent(I18nKey.FACTORIES$ADD_AUTOMATIONS_ROW_FAILED);
+    expect(
+      within(modal).getByTestId("add-automations-check-a-nightly"),
+    ).toBeChecked();
+  });
+
+  it("finds an automation on a later page of the org's list", async () => {
+    // Arrange
+    const filler = Array.from({ length: 50 }, (_, index) =>
+      createAutomation({ id: `a-filler-${index}`, name: `Filler ${index}` }),
+    );
+    const late = createAutomation({ id: "a-late", name: "Late arrival" });
+    vi.mocked(AutomationService.getAutomations).mockImplementation(
+      async (_limit, offset, _runAs, _tag, factoryId) => {
+        if (factoryId === "f-core")
+          return { automations: [reviewer], total: 1 };
+        return offset === 0
+          ? { automations: filler, total: 51 }
+          : { automations: [late], total: 51 };
+      },
+    );
+    const user = userEvent.setup();
+    const modal = await openAddAutomations(user);
+
+    // Act
+    await user.type(
+      within(modal).getByTestId("add-automations-filter"),
+      "late",
+    );
+
+    // Assert
+    expect(
+      await within(modal).findByTestId("add-automations-check-a-late"),
+    ).toBeInTheDocument();
+  });
+
+  it("stays open while the save runs, so its result is reported", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    let finishSave: () => void = () => {};
+    vi.mocked(AutomationService.updateAutomation).mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          finishSave = () =>
+            resolve(createAutomation({ id, factory_id: "f-core" }));
+        }),
+    );
+    const modal = await openAddAutomations(user);
+    await user.click(
+      await within(modal).findByTestId("add-automations-check-a-org"),
+    );
+
+    // Act
+    await user.click(within(modal).getByTestId("add-automations-submit"));
+    await user.keyboard("{Escape}");
+
+    // Assert
+    expect(screen.getByTestId("add-automations-modal")).toBeInTheDocument();
+    expect(
+      within(modal).getByRole("button", { name: I18nKey.BUTTON$CLOSE }),
+    ).toBeDisabled();
+    expect(
+      within(modal).getByRole("button", { name: I18nKey.AUTOMATIONS$CANCEL }),
+    ).toBeDisabled();
+
+    // Act
+    finishSave();
+
+    // Assert
+    await waitFor(() =>
+      expect(displaySuccessToast).toHaveBeenCalledWith(
+        I18nKey.FACTORIES$ADD_AUTOMATIONS_SUCCESS,
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-automations-modal"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("says so when a later page fails to load, and loads the rest on retry", async () => {
+    // Arrange
+    const filler = Array.from({ length: 50 }, (_, index) =>
+      createAutomation({ id: `a-filler-${index}`, name: `Filler ${index}` }),
+    );
+    const late = createAutomation({ id: "a-late", name: "Late arrival" });
+    let secondPageFails = true;
+    vi.mocked(AutomationService.getAutomations).mockImplementation(
+      async (_limit, offset, _runAs, _tag, factoryId) => {
+        if (factoryId === "f-core")
+          return { automations: [reviewer], total: 1 };
+        if (offset === 0) return { automations: filler, total: 51 };
+        if (secondPageFails) throw new Error("Service unavailable");
+        return { automations: [late], total: 51 };
+      },
+    );
+    const user = userEvent.setup();
+    const modal = await openAddAutomations(user);
+
+    // Assert
+    const alert = await within(modal).findByTestId(
+      "add-automations-partial-error",
+    );
+    expect(
+      within(modal).getByTestId("add-automations-check-a-filler-0"),
+    ).toBeInTheDocument();
+    expect(
+      within(modal).queryByTestId("add-automations-check-a-late"),
+    ).not.toBeInTheDocument();
+
+    // Act
+    secondPageFails = false;
+    await user.click(
+      within(alert).getByRole("button", {
+        name: I18nKey.AUTOMATIONS$ERROR_RETRY,
+      }),
+    );
+
+    // Assert
+    expect(
+      await within(modal).findByTestId("add-automations-check-a-late"),
+    ).toBeInTheDocument();
+    expect(
+      within(modal).queryByTestId("add-automations-partial-error"),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe("Automate list and automations in factories", () => {
   const showFactoryAutomations = "automations-show-factory-automations";
 
@@ -745,6 +1111,152 @@ describe("Automate list and automations in factories", () => {
 
     // Assert
     expect(screen.queryByTestId(showFactoryAutomations)).toBeNull();
+  });
+});
+
+describe("assigning an automation to a factory from the Automate list", () => {
+  const orgDigest = createAutomation({ id: "a-org", name: "Org digest" });
+
+  beforeEach(() => {
+    vi.mocked(AutomationService.getAutomations).mockResolvedValue({
+      automations: [reviewer, orgDigest],
+      total: 2,
+    });
+    vi.mocked(AutomationService.updateAutomation).mockResolvedValue(orgDigest);
+  });
+
+  const openChangeFactory = async (
+    user: ReturnType<typeof userEvent.setup>,
+    cardId: string,
+  ) => {
+    const card = await screen.findByTestId(cardId);
+    await user.click(
+      within(card).getByLabelText(I18nKey.AUTOMATIONS$ACTIONS_MENU),
+    );
+    await user.click(
+      screen.getByRole("button", { name: I18nKey.AUTOMATIONS$CHANGE_FACTORY }),
+    );
+  };
+
+  it("puts an automation in a factory from its menu", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    renderAt("/automate");
+    await openChangeFactory(user, "automation-card-a-org");
+    await screen.findByRole("option", { name: coreFactory.name });
+
+    // Act
+    await user.selectOptions(
+      screen.getByTestId("change-factory-target"),
+      coreFactory.name,
+    );
+    await user.click(screen.getByTestId("change-factory-confirm"));
+
+    // Assert
+    await waitFor(() =>
+      expect(AutomationService.updateAutomation).toHaveBeenCalledWith("a-org", {
+        factory_id: "f-core",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("change-factory-confirm"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(displaySuccessToast).toHaveBeenCalledWith(
+      I18nKey.AUTOMATIONS$CHANGE_FACTORY_SUCCESS,
+    );
+  });
+
+  it("offers no factory change to those who cannot manage automations", async () => {
+    // Arrange
+    permissionMocks.canManage = false;
+    const user = userEvent.setup();
+    renderAt("/automate");
+    const card = await screen.findByTestId("automation-card-a-org");
+
+    // Act
+    await user.click(
+      within(card).getByLabelText(I18nKey.AUTOMATIONS$ACTIONS_MENU),
+    );
+
+    // Assert
+    expect(
+      screen.queryByRole("button", {
+        name: I18nKey.AUTOMATIONS$CHANGE_FACTORY,
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  const showAutomationsInFactories = async (
+    user: ReturnType<typeof userEvent.setup>,
+  ) => {
+    await screen.findByTestId("automation-card-a-org");
+    await user.click(
+      screen.getByRole("button", { name: "AUTOMATIONS$FILTERS" }),
+    );
+    await user.click(
+      within(
+        screen.getByTestId("automations-show-factory-automations"),
+      ).getByRole("switch"),
+    );
+  };
+
+  it("names the factory on an automation that is in one", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    renderAt("/automate");
+    await showAutomationsInFactories(user);
+
+    // Act
+    const card = await screen.findByTestId("automation-card-a-reviewer");
+
+    // Assert
+    expect(
+      await within(card).findByTestId("automation-factory-pill"),
+    ).toHaveTextContent(coreFactory.name);
+    expect(
+      within(screen.getByTestId("automation-card-a-org")).queryByTestId(
+        "automation-factory-pill",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reuses the factory list when cards mount again", async () => {
+    // Arrange
+    const user = userEvent.setup();
+    renderAt("/automate");
+    await showAutomationsInFactories(user);
+    const first = await screen.findByTestId("automation-card-a-reviewer");
+    await within(first).findByTestId("automation-factory-pill");
+    const search = screen.getByLabelText(
+      I18nKey.AUTOMATIONS$SEARCH_PLACEHOLDER,
+    );
+
+    // Act
+    await user.type(search, "zzz");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("automation-card-a-reviewer"),
+      ).not.toBeInTheDocument(),
+    );
+    await user.clear(search);
+    const again = await screen.findByTestId("automation-card-a-reviewer");
+    await within(again).findByTestId("automation-factory-pill");
+
+    // Assert
+    expect(AutomationService.listFactories).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the factory name off the automations on that factory's own page", async () => {
+    // Act
+    renderAt("/factories/f-core");
+    const card = await screen.findByTestId("automation-card-a-reviewer");
+
+    // Assert
+    expect(
+      within(card).queryByTestId("automation-factory-pill"),
+    ).not.toBeInTheDocument();
   });
 });
 
